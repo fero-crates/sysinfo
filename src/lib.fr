@@ -1,0 +1,288 @@
+//! Cross-platform hardware and operating system information.
+//!
+//! Queries CPU model, core counts, L2/L3 cache sizes, physical memory,
+//! operating system name/version/build, architecture, and hostname using
+//! native platform APIs with zero external dependencies and no subprocesses.
+//!
+//! # Platform Sources
+//!
+//! - **Windows**: Win32 `GlobalMemoryStatusEx`,
+//!   `GetLogicalProcessorInformationEx`, `GetComputerNameExW`, and Registry
+//!   queries (`RegOpenKeyExW` / `RegQueryValueExW`).
+//! - **Linux**: `/proc/cpuinfo`, `/sys/devices/system/cpu/` (frequency,
+//!   topology, and cache hierarchy), `/proc/meminfo`, `/etc/os-release`,
+//!   `/proc/sys/kernel/osrelease`, and `/proc/sys/kernel/hostname`.
+//! - **macOS**: `sysctlbyname` (`machdep.cpu.brand_string`, `hw.*`, `kern.*`)
+//!   and Mach `host_statistics64`.
+//! - **Other targets**: Compile-time target constants (`std::env::consts`) and
+//!   `std::thread::available_parallelism`.
+//!
+//! # Example
+//!
+//! ```
+//! let info = sysinfo::system_info();
+//! assert!(info.cpu.logical_cores >= 1);
+//! assert!(!info.cpu.arch.is_empty());
+//! assert!(!info.os.arch.is_empty());
+//! ```
+
+mod parse;
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows as platform;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+mod fallback;
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+use fallback as platform;
+
+/// Processor identification, core counts, base clock speed, and cache sizes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CpuInfo {
+    /// Human-readable processor model string (for example, `"12th Gen Intel(R) Core(TM)
+    /// i9-12900K"`).
+    pub model: String,
+    /// Target CPU architecture (for example, `"x86_64"` or `"aarch64"`).
+    pub arch: String,
+    /// Number of physical processor cores.
+    pub physical_cores: usize,
+    /// Number of logical processors (hardware threads).
+    pub logical_cores: usize,
+    /// Nominal or base clock frequency in MHz (`0` if unavailable).
+    pub base_mhz: u32,
+    /// Total L2 unified/data cache capacity in bytes across the system (`0` if unavailable).
+    pub l2_cache_bytes: u64,
+    /// Total L3 unified/data cache capacity in bytes across the system (`0` if unavailable).
+    pub l3_cache_bytes: u64,
+}
+
+/// Physical system memory statistics in bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MemoryInfo {
+    /// Total installed physical memory in bytes.
+    pub total_bytes: u64,
+    /// Currently available physical memory in bytes.
+    pub available_bytes: u64,
+}
+
+/// Operating system identification, architecture, and host name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OsInfo {
+    /// Operating system display name (for example, `"Windows 11 Pro"`, `"Ubuntu 24.04.1 LTS"`,
+    /// `"macOS"`).
+    pub name: String,
+    /// Operating system release version (for example, `"24H2"`, `"24.04"`, `"15.3"`).
+    pub version: String,
+    /// Operating system or kernel build identifier (for example, `"26320.1"`,
+    /// `"6.8.0-45-generic"`, `"24D60"`).
+    pub build: String,
+    /// Target CPU architecture (for example, `"x86_64"` or `"aarch64"`).
+    pub arch: String,
+    /// Machine hostname.
+    pub hostname: String,
+}
+
+/// Snapshot of CPU, memory, and operating system information.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SystemInfo {
+    /// Processor details.
+    pub cpu: CpuInfo,
+    /// Physical memory statistics.
+    pub memory: MemoryInfo,
+    /// Operating system details.
+    pub os: OsInfo,
+}
+
+/// Queries CPU, memory, and operating system information in a single snapshot.
+///
+/// ```
+/// let info = sysinfo::system_info();
+/// assert_eq!(info.cpu.arch, info.os.arch);
+/// ```
+pub fn system_info() -> SystemInfo {
+    SystemInfo {
+        cpu: cpu_info(),
+        memory: memory_info(),
+        os: os_info(),
+    }
+}
+
+/// Queries processor model, core counts, base frequency, and L2/L3 cache sizes.
+///
+/// ```
+/// let cpu = sysinfo::cpu_info();
+/// assert!(cpu.logical_cores >= 1);
+/// assert!(cpu.physical_cores >= 1);
+/// ```
+pub fn cpu_info() -> CpuInfo {
+    platform::cpu_info()
+}
+
+/// Queries total and available physical memory in bytes.
+///
+/// ```
+/// let mem = sysinfo::memory_info();
+/// assert!(mem.available_bytes <= mem.total_bytes);
+/// ```
+pub fn memory_info() -> MemoryInfo {
+    platform::memory_info()
+}
+
+/// Queries operating system name, version, build, architecture, and hostname.
+///
+/// ```
+/// let os = sysinfo::os_info();
+/// assert!(!os.name.is_empty());
+/// assert!(!os.arch.is_empty());
+/// ```
+pub fn os_info() -> OsInfo {
+    platform::os_info()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::*;
+
+    #[test]
+    fn live_system_info_is_sane() {
+        let info = system_info();
+        println!("LIVE_SYSTEM_INFO: {:?}", info);
+
+        assert!(!info.cpu.arch.is_empty());
+        assert_eq!(info.cpu.arch, std::env::consts::ARCH);
+        assert!(info.cpu.logical_cores >= 1);
+        assert!(info.cpu.physical_cores >= 1);
+        assert!(info.cpu.physical_cores <= info.cpu.logical_cores);
+
+        assert!(!info.os.name.is_empty());
+        assert_eq!(info.os.arch, std::env::consts::ARCH);
+        assert!(info.memory.available_bytes <= info.memory.total_bytes);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn live_windows_details_populated() {
+        let info = system_info();
+        assert!(!info.cpu.model.is_empty());
+        assert!(info.cpu.base_mhz > 0);
+        assert!(info.cpu.l2_cache_bytes > 0);
+        assert!(info.cpu.l3_cache_bytes > 0);
+        assert!(info.memory.total_bytes > 0);
+        assert!(info.memory.available_bytes > 0);
+        assert!(!info.os.build.is_empty());
+        assert!(!info.os.hostname.is_empty());
+    }
+
+    #[test]
+    fn normalizes_windows_11_product_name() {
+        assert_eq!(
+            normalize_windows_product_name("Windows 10 Pro", 26320),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            normalize_windows_product_name("Windows 10 Home", 22000),
+            "Windows 11 Home"
+        );
+        assert_eq!(
+            normalize_windows_product_name("Windows 10 Pro", 19045),
+            "Windows 10 Pro"
+        );
+        assert_eq!(
+            normalize_windows_product_name("Windows Server 2022 Standard", 20348),
+            "Windows Server 2022 Standard"
+        );
+    }
+
+    #[test]
+    fn utf16_roundtrip_and_trim() {
+        let encoded = encode_utf16_nul("  Intel Core  ");
+        assert_eq!(decode_utf16_trimmed(encoded.as_slice()), "Intel Core");
+    }
+
+    #[test]
+    fn parses_linux_proc_cpuinfo() {
+        let sample = "processor\t: 0
+model name\t: Example CPU @ 3.20GHz
+cpu MHz\t\t: 3199.600
+physical id\t: 0
+core id\t\t: 0
+cpu cores\t: 2
+
+processor\t: 1
+model name\t: Example CPU @ 3.20GHz
+cpu MHz\t\t: 3199.600
+physical id\t: 0
+core id\t\t: 0
+cpu cores\t: 2
+
+processor\t: 2
+model name\t: Example CPU @ 3.20GHz
+cpu MHz\t\t: 3199.600
+physical id\t: 0
+core id\t\t: 1
+cpu cores\t: 2
+
+processor\t: 3
+model name\t: Example CPU @ 3.20GHz
+cpu MHz\t\t: 3199.600
+physical id\t: 1
+core id\t\t: 0
+cpu cores\t: 2
+";
+        let parsed = parse_proc_cpuinfo(sample);
+        assert_eq!(parsed.model, "Example CPU @ 3.20GHz");
+        assert_eq!(parsed.physical_cores, 3);
+        assert_eq!(parsed.mhz, 3200);
+    }
+
+    #[test]
+    fn parses_linux_cache_sizes() {
+        assert_eq!(parse_cache_size_bytes("32K"), 32 * 1024);
+        assert_eq!(parse_cache_size_bytes("1280K\n"), 1280 * 1024);
+        assert_eq!(parse_cache_size_bytes("30M"), 30 * 1024 * 1024);
+        assert_eq!(parse_cache_size_bytes("1G"), 1024 * 1024 * 1024);
+        assert_eq!(parse_cache_size_bytes("65536"), 65536);
+        assert_eq!(parse_cache_size_bytes(""), 0);
+    }
+
+    #[test]
+    fn parses_linux_proc_meminfo() {
+        let sample = "MemTotal:       65792104 kB
+MemFree:        10000000 kB
+MemAvailable:   45123456 kB
+";
+        let (total, avail) = parse_proc_meminfo(sample);
+        assert_eq!(total, 65792104u64 * 1024);
+        assert_eq!(avail, 45123456u64 * 1024);
+
+        let fallback = "MemTotal: 1024 kB\nMemFree: 512 kB\n";
+        let (t2, a2) = parse_proc_meminfo(fallback);
+        assert_eq!(t2, 1024 * 1024);
+        assert_eq!(a2, 512 * 1024);
+    }
+
+    #[test]
+    fn parses_linux_os_release() {
+        let sample = "# comment
+NAME=\"Ubuntu\"
+VERSION_ID=\"24.04\"
+PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"
+";
+        let (name, version) = parse_os_release(sample);
+        assert_eq!(name, "Ubuntu 24.04.1 LTS");
+        assert_eq!(version, "24.04");
+    }
+}

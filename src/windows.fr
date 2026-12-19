@@ -1,0 +1,342 @@
+//! Windows platform implementation using Win32 `kernel32` and `advapi32` APIs.
+
+use crate::{
+    CpuInfo, MemoryInfo, OsInfo,
+    parse::{decode_utf16_trimmed, encode_utf16_nul, normalize_windows_product_name},
+};
+
+#[link(name = "kernel32")]
+extern "C" {
+    fn GlobalMemoryStatusEx(lp_buffer: *mut u8) -> i32;
+    fn GetLogicalProcessorInformationEx(
+        relationship_type: u32,
+        buffer: *mut u8,
+        returned_length: *mut u32,
+    ) -> i32;
+    fn GetComputerNameExW(name_type: u32, lp_buffer: *mut u16, n_size: *mut u32) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "C" {
+    fn RegOpenKeyExW(
+        hkey: usize,
+        lp_sub_key: *const u16,
+        ul_options: u32,
+        sam_desired: u32,
+        phk_result: *mut usize,
+    ) -> i32;
+    fn RegQueryValueExW(
+        hkey: usize,
+        lp_value_name: *const u16,
+        lp_reserved: *mut u32,
+        lp_type: *mut u32,
+        lp_data: *mut u8,
+        lpcb_data: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(hkey: usize) -> i32;
+}
+
+const HKEY_LOCAL_MACHINE: usize = (0x80000002u32 as i32 as isize) as usize;
+const KEY_READ: u32 = 0x20019;
+const REG_SZ: u32 = 1;
+const REG_EXPAND_SZ: u32 = 2;
+const REG_DWORD: u32 = 4;
+
+const RELATION_PROCESSOR_CORE: u32 = 0;
+const RELATION_CACHE: u32 = 2;
+
+const CACHE_UNIFIED: u32 = 0;
+const CACHE_DATA: u32 = 2;
+
+const COMPUTER_NAME_DNS_HOSTNAME: u32 = 1;
+
+unsafe fn read_u8(ptr: *const u8, off: usize) -> u8 {
+    *ptr.add(off)
+}
+
+unsafe fn read_u32_le(ptr: *const u8, off: usize) -> u32 {
+    let b0 = *ptr.add(off) as u32;
+    let b1 = *ptr.add(off + 1) as u32;
+    let b2 = *ptr.add(off + 2) as u32;
+    let b3 = *ptr.add(off + 3) as u32;
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn reg_read_string(subkey: &str, value_name: &str) -> Option<String> {
+    let w_subkey = encode_utf16_nul(subkey);
+    let w_name = encode_utf16_nul(value_name);
+    let mut hkey: usize = 0;
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w_subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey as *mut usize,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+
+    let mut val_type: u32 = 0;
+    let mut byte_len: u32 = 0;
+    let rc_size = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut val_type as *mut u32,
+            std::ptr::null_mut(),
+            &mut byte_len as *mut u32,
+        )
+    };
+    if rc_size != 0 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ) || byte_len == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+
+    let u16_len = (byte_len as usize + 1) / 2 + 1;
+    let mut buf: Vec<u16> = vec![0u16; u16_len];
+    let mut out_len: u32 = (buf.len() * 2) as u32;
+    let rc_read = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut val_type as *mut u32,
+            buf.as_mut_ptr() as *mut u8,
+            &mut out_len as *mut u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc_read != 0 {
+        return None;
+    }
+
+    let units = (out_len as usize / 2).min(buf.len());
+    Some(decode_utf16_trimmed(&buf[..units]))
+}
+
+fn reg_read_u32(subkey: &str, value_name: &str) -> Option<u32> {
+    let w_subkey = encode_utf16_nul(subkey);
+    let w_name = encode_utf16_nul(value_name);
+    let mut hkey: usize = 0;
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w_subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey as *mut usize,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+
+    let mut val_type: u32 = 0;
+    let mut val: u32 = 0;
+    let mut byte_len: u32 = 4;
+    let rc_read = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut val_type as *mut u32,
+            &mut val as *mut u32 as *mut u8,
+            &mut byte_len as *mut u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc_read != 0 || val_type != REG_DWORD || byte_len != 4 {
+        return None;
+    }
+    Some(val)
+}
+
+fn query_processor_info_buffer(relationship: u32) -> Option<(Vec<u64>, usize)> {
+    let mut byte_len: u32 = 0;
+    unsafe {
+        GetLogicalProcessorInformationEx(
+            relationship,
+            std::ptr::null_mut(),
+            &mut byte_len as *mut u32,
+        );
+    }
+    if byte_len == 0 {
+        return None;
+    }
+    let words = (byte_len as usize + 7) / 8;
+    let mut buf: Vec<u64> = vec![0u64; words];
+    let mut out_len: u32 = (words * 8) as u32;
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            relationship,
+            buf.as_mut_ptr() as *mut u8,
+            &mut out_len as *mut u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((buf, out_len as usize))
+}
+
+fn query_physical_cores() -> usize {
+    let (buf, total_len) = match query_processor_info_buffer(RELATION_PROCESSOR_CORE) {
+        Some(v) => v,
+        None => return 0,
+    };
+    let ptr = buf.as_ptr() as *const u8;
+    let mut offset: usize = 0;
+    let mut count: usize = 0;
+    while offset + 8 <= total_len {
+        let rel = unsafe { read_u32_le(ptr, offset) };
+        let size = unsafe { read_u32_le(ptr, offset + 4) } as usize;
+        if size < 8 || offset + size > total_len {
+            break;
+        }
+        if rel == RELATION_PROCESSOR_CORE {
+            count += 1;
+        }
+        offset += size;
+    }
+    count
+}
+
+fn query_cache_bytes() -> (u64, u64) {
+    let (buf, total_len) = match query_processor_info_buffer(RELATION_CACHE) {
+        Some(v) => v,
+        None => return (0, 0),
+    };
+    let ptr = buf.as_ptr() as *const u8;
+    let mut offset: usize = 0;
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    while offset + 8 <= total_len {
+        let rel = unsafe { read_u32_le(ptr, offset) };
+        let size = unsafe { read_u32_le(ptr, offset + 4) } as usize;
+        if size < 8 || offset + size > total_len {
+            break;
+        }
+        if rel == RELATION_CACHE && size >= 20 {
+            let level = unsafe { read_u8(ptr, offset + 8) };
+            let cache_size = unsafe { read_u32_le(ptr, offset + 12) } as u64;
+            let cache_type = unsafe { read_u32_le(ptr, offset + 16) };
+            if cache_type == CACHE_UNIFIED || cache_type == CACHE_DATA {
+                if level == 2 {
+                    l2 = l2.saturating_add(cache_size);
+                } else if level == 3 {
+                    l3 = l3.saturating_add(cache_size);
+                }
+            }
+        }
+        offset += size;
+    }
+    (l2, l3)
+}
+
+fn query_hostname() -> String {
+    let mut size: u32 = 0;
+    unsafe {
+        GetComputerNameExW(
+            COMPUTER_NAME_DNS_HOSTNAME,
+            std::ptr::null_mut(),
+            &mut size as *mut u32,
+        );
+    }
+    if size == 0 {
+        return String::new();
+    }
+    let mut buf: Vec<u16> = vec![0u16; size as usize + 1];
+    let mut out_size: u32 = buf.len() as u32;
+    let ok = unsafe {
+        GetComputerNameExW(
+            COMPUTER_NAME_DNS_HOSTNAME,
+            buf.as_mut_ptr(),
+            &mut out_size as *mut u32,
+        )
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    let len = (out_size as usize).min(buf.len());
+    decode_utf16_trimmed(&buf[..len])
+}
+
+pub fn cpu_info() -> CpuInfo {
+    let cpu_key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+    let model = reg_read_string(cpu_key, "ProcessorNameString").unwrap_or_default();
+    let base_mhz = reg_read_u32(cpu_key, "~MHz").unwrap_or(0);
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let physical = query_physical_cores();
+    let physical_cores = if physical > 0 {
+        physical
+    } else {
+        logical_cores
+    };
+    let (l2_cache_bytes, l3_cache_bytes) = query_cache_bytes();
+
+    CpuInfo {
+        model,
+        arch: std::env::consts::ARCH.to_string(),
+        physical_cores,
+        logical_cores,
+        base_mhz,
+        l2_cache_bytes,
+        l3_cache_bytes,
+    }
+}
+
+pub fn memory_info() -> MemoryInfo {
+    // MEMORYSTATUSEX is 64 bytes, 8-byte aligned:
+    // offset 0: dwLength (u32 = 64), offset 8: ullTotalPhys (u64), offset 16:
+    // ullAvailPhys (u64).
+    let mut buf: [u64; 8] = [0u64; 8];
+    buf[0] = 64u64;
+    let ok = unsafe { GlobalMemoryStatusEx(buf.as_mut_ptr() as *mut u8) };
+    if ok == 0 {
+        return MemoryInfo {
+            total_bytes: 0,
+            available_bytes: 0,
+        };
+    }
+    MemoryInfo {
+        total_bytes: buf[1],
+        available_bytes: buf[2],
+    }
+}
+
+pub fn os_info() -> OsInfo {
+    let ver_key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    let raw_product =
+        reg_read_string(ver_key, "ProductName").unwrap_or_else(|| String::from("Windows"));
+    let build_str = reg_read_string(ver_key, "CurrentBuildNumber")
+        .or_else(|| reg_read_string(ver_key, "CurrentBuild"))
+        .unwrap_or_default();
+    let build_num: u32 = build_str.parse::<u32>().unwrap_or(0);
+    let name = normalize_windows_product_name(raw_product.as_str(), build_num);
+
+    let version = reg_read_string(ver_key, "DisplayVersion")
+        .or_else(|| reg_read_string(ver_key, "ReleaseId"))
+        .or_else(|| reg_read_string(ver_key, "CurrentVersion"))
+        .unwrap_or_default();
+
+    let build = match reg_read_u32(ver_key, "UBR") {
+        Some(ubr) if !build_str.is_empty() => format!("{}.{}", build_str, ubr),
+        _ => build_str,
+    };
+
+    let hostname = query_hostname();
+
+    OsInfo {
+        name,
+        version,
+        build,
+        arch: std::env::consts::ARCH.to_string(),
+        hostname,
+    }
+}

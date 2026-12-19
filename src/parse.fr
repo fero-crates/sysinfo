@@ -1,0 +1,307 @@
+//! Pure parsing and normalization helpers shared across platforms and unit
+//! tests.
+
+use std::collections::HashSet;
+
+/// Encodes a UTF-8 string as a NUL-terminated UTF-16 buffer for Win32 wide
+/// APIs.
+#[allow(dead_code)]
+pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::with_capacity(s.len() + 1);
+    for c in s.chars() {
+        let code = c as u32;
+        if code <= 0xFFFF {
+            out.push(code as u16);
+        } else {
+            let u = code - 0x10000;
+            out.push((0xD800 + (u >> 10)) as u16);
+            out.push((0xDC00 + (u & 0x3FF)) as u16);
+        }
+    }
+    out.push(0);
+    out
+}
+
+/// Decodes a UTF-16 slice, stopping at the first NUL terminator and trimming
+/// surrounding whitespace.
+#[allow(dead_code)]
+pub fn decode_utf16_trimmed(buf: &[u16]) -> String {
+    let mut end = buf.len();
+    for (i, ch) in buf.iter().enumerate() {
+        if *ch == 0 {
+            end = i;
+            break;
+        }
+    }
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+/// Normalizes a Windows `ProductName` registry value: builds `>= 22000` are
+/// Windows 11 even though the registry key continues to report `"Windows 10
+/// ..."`.
+#[allow(dead_code)]
+pub fn normalize_windows_product_name(product_name: &str, build_number: u32) -> String {
+    let trimmed = product_name.trim();
+    if build_number >= 22000 {
+        if let Some(rest) = trimmed.strip_prefix("Windows 10") {
+            let mut out = String::from("Windows 11");
+            out.push_str(rest);
+            return out;
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Parsed fields from Linux `/proc/cpuinfo`.
+#[allow(dead_code)]
+pub struct ParsedCpuInfo {
+    pub model: String,
+    pub physical_cores: usize,
+    pub mhz: u32,
+}
+
+/// Parses a decimal MHz string such as `"3200.000"` or `"2400.7"` into rounded
+/// `u32`.
+#[allow(dead_code)]
+pub fn parse_mhz_str(s: &str) -> u32 {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    match trimmed.split_once('.') {
+        Some((int_part, frac_part)) => {
+            let base: u32 = match int_part.trim().parse::<u32>() {
+                Ok(v) => v,
+                Err(_) => return 0,
+            };
+            let round_up = match frac_part.as_bytes().first() {
+                Some(&b) if b >= b'5' && b <= b'9' => 1u32,
+                _ => 0u32,
+            };
+            base.saturating_add(round_up)
+        }
+        None => trimmed.parse::<u32>().unwrap_or(0),
+    }
+}
+
+/// Parses Linux `/proc/cpuinfo` text for model name, unique `(physical id, core
+/// id)` count, and base/reported MHz.
+#[allow(dead_code)]
+pub fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
+    let mut model = String::new();
+    let mut fallback_model = String::new();
+    let mut mhz: u32 = 0;
+    let mut core_pairs: HashSet<(u32, u32)> = HashSet::new();
+    let mut fallback_cpu_cores: usize = 0;
+
+    let mut cur_phys_id: u32 = 0;
+    let mut cur_core_id: Option<u32> = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if let Some(cid) = cur_core_id {
+                core_pairs.insert((cur_phys_id, cid));
+            }
+            cur_phys_id = 0;
+            cur_core_id = None;
+            continue;
+        }
+        let (k, v) = match line.split_once(':') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key == "processor" {
+            if let Some(cid) = cur_core_id {
+                core_pairs.insert((cur_phys_id, cid));
+            }
+            cur_phys_id = 0;
+            cur_core_id = None;
+        } else if key == "model name" {
+            if model.is_empty() && !val.is_empty() {
+                model = val.to_string();
+            }
+        } else if key == "Hardware" || key == "Processor" {
+            if fallback_model.is_empty() && !val.is_empty() {
+                fallback_model = val.to_string();
+            }
+        } else if key == "cpu MHz" {
+            if mhz == 0 {
+                mhz = parse_mhz_str(val);
+            }
+        } else if key == "physical id" {
+            if let Ok(pid) = val.parse::<u32>() {
+                cur_phys_id = pid;
+            }
+        } else if key == "core id" {
+            if let Ok(cid) = val.parse::<u32>() {
+                cur_core_id = Some(cid);
+            }
+        } else if key == "cpu cores" {
+            if fallback_cpu_cores == 0 {
+                if let Ok(c) = val.parse::<usize>() {
+                    fallback_cpu_cores = c;
+                }
+            }
+        }
+    }
+
+    if let Some(cid) = cur_core_id {
+        core_pairs.insert((cur_phys_id, cid));
+    }
+
+    if model.is_empty() {
+        model = fallback_model;
+    }
+
+    let physical_cores = if !core_pairs.is_empty() {
+        core_pairs.len()
+    } else {
+        fallback_cpu_cores
+    };
+
+    ParsedCpuInfo {
+        model,
+        physical_cores,
+        mhz,
+    }
+}
+
+/// Parses a sysfs cache size string such as `"32K"`, `"1280K"`, `"30M"`,
+/// `"1G"`, or `"65536"`.
+#[allow(dead_code)]
+pub fn parse_cache_size_bytes(s: &str) -> u64 {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let bytes = trimmed.as_bytes();
+    let last = bytes[bytes.len() - 1];
+    let (num_str, mult): (&str, u64) = match last {
+        b'K' | b'k' => (&trimmed[..trimmed.len() - 1], 1024),
+        b'M' | b'm' => (&trimmed[..trimmed.len() - 1], 1024 * 1024),
+        b'G' | b'g' => (&trimmed[..trimmed.len() - 1], 1024 * 1024 * 1024),
+        b'B' | b'b' => (&trimmed[..trimmed.len() - 1], 1),
+        _ => (trimmed, 1),
+    };
+    match num_str.trim().parse::<u64>() {
+        Ok(n) => n.saturating_mul(mult),
+        Err(_) => 0,
+    }
+}
+
+/// Parses Linux `/proc/meminfo` for `(total_bytes, available_bytes)`.
+#[allow(dead_code)]
+pub fn parse_proc_meminfo(content: &str) -> (u64, u64) {
+    let mut total: u64 = 0;
+    let mut available: Option<u64> = None;
+    let mut free_fallback: u64 = 0;
+
+    for raw_line in content.lines() {
+        let (k, rest) = match raw_line.split_once(':') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let key = k.trim();
+        if key != "MemTotal" && key != "MemAvailable" && key != "MemFree" {
+            continue;
+        }
+        let mut parts = rest.split_whitespace();
+        let val_str = match parts.next() {
+            Some(s) => s,
+            None => continue,
+        };
+        let num = match val_str.parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let mult: u64 = match parts.next() {
+            Some("kB") | Some("KB") | Some("KiB") => 1024,
+            Some("mB") | Some("MB") | Some("MiB") => 1024 * 1024,
+            Some("gB") | Some("GB") | Some("GiB") => 1024 * 1024 * 1024,
+            _ => 1,
+        };
+        let bytes = num.saturating_mul(mult);
+        if key == "MemTotal" {
+            total = bytes;
+        } else if key == "MemAvailable" {
+            available = Some(bytes);
+        } else if key == "MemFree" {
+            free_fallback = bytes;
+        }
+    }
+
+    (total, available.unwrap_or(free_fallback))
+}
+
+fn unquote_os_release(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        let inner = &t[1..t.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        return t[1..t.len() - 1].to_string();
+    }
+    t.to_string()
+}
+
+/// Parses Linux `/etc/os-release` for `(name, version)`.
+#[allow(dead_code)]
+pub fn parse_os_release(content: &str) -> (String, String) {
+    let mut pretty_name = String::new();
+    let mut name = String::new();
+    let mut version_id = String::new();
+    let mut version = String::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = match line.split_once('=') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let key = k.trim();
+        let val = unquote_os_release(v);
+        if key == "PRETTY_NAME" {
+            pretty_name = val;
+        } else if key == "NAME" {
+            name = val;
+        } else if key == "VERSION_ID" {
+            version_id = val;
+        } else if key == "VERSION" {
+            version = val;
+        }
+    }
+
+    let final_name = if !pretty_name.is_empty() {
+        pretty_name
+    } else if !name.is_empty() {
+        name
+    } else {
+        String::from("Linux")
+    };
+
+    let final_version = if !version_id.is_empty() {
+        version_id
+    } else {
+        version
+    };
+
+    (final_name, final_version)
+}

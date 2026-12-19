@@ -1,0 +1,180 @@
+//! macOS platform implementation using `sysctlbyname` and Mach
+//! `host_statistics64`.
+
+use crate::{CpuInfo, MemoryInfo, OsInfo};
+
+extern "C" {
+    fn sysctlbyname(
+        name: *const u8,
+        oldp: *mut u8,
+        oldlenp: *mut usize,
+        newp: *const u8,
+        newlen: usize,
+    ) -> i32;
+    fn mach_host_self() -> u32;
+    fn host_statistics64(
+        host_priv: u32,
+        flavor: i32,
+        host_info64_out: *mut u32,
+        host_info64_out_cnt: *mut u32,
+    ) -> i32;
+}
+
+const HOST_VM_INFO64: i32 = 4;
+const HOST_VM_INFO64_COUNT: u32 = 38;
+
+fn c_string_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() + 1);
+    out.extend_from_slice(s.as_bytes());
+    out.push(0);
+    out
+}
+
+fn sysctl_string(name: &str) -> Option<String> {
+    let c_name = c_string_bytes(name);
+    let mut len: usize = 0;
+    let rc_len = unsafe {
+        sysctlbyname(
+            c_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len as *mut usize,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if rc_len != 0 || len == 0 {
+        return None;
+    }
+
+    let mut buf: Vec<u8> = vec![0u8; len];
+    let mut out_len = len;
+    let rc = unsafe {
+        sysctlbyname(
+            c_name.as_ptr(),
+            buf.as_mut_ptr(),
+            &mut out_len as *mut usize,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+
+    let mut end = out_len.min(buf.len());
+    while end > 0 && buf[end - 1] == 0 {
+        end -= 1;
+    }
+    Some(String::from_utf8_lossy(&buf[..end]).trim().to_string())
+}
+
+fn sysctl_u64(name: &str) -> Option<u64> {
+    let c_name = c_string_bytes(name);
+    let mut buf: [u8; 8] = [0u8; 8];
+    let mut len: usize = 8;
+    let rc = unsafe {
+        sysctlbyname(
+            c_name.as_ptr(),
+            buf.as_mut_ptr(),
+            &mut len as *mut usize,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    if len == 8 {
+        Some(u64::from_ne_bytes(buf))
+    } else if len == 4 {
+        Some(u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as u64)
+    } else {
+        None
+    }
+}
+
+fn query_available_bytes(total_bytes: u64) -> u64 {
+    let page_size = sysctl_u64("hw.pagesize").unwrap_or(4096);
+    let mut stats: [u32; 38] = [0u32; 38];
+    let mut count: u32 = HOST_VM_INFO64_COUNT;
+    let kr = unsafe {
+        let host = mach_host_self();
+        host_statistics64(
+            host,
+            HOST_VM_INFO64,
+            stats.as_mut_ptr(),
+            &mut count as *mut u32,
+        )
+    };
+    if kr != 0 {
+        return 0;
+    }
+    // vm_statistics64: stats[0] = free_count, stats[2] = inactive_count.
+    let pages = (stats[0] as u64).saturating_add(stats[2] as u64);
+    let avail = pages.saturating_mul(page_size);
+    if total_bytes > 0 && avail > total_bytes {
+        total_bytes
+    } else {
+        avail
+    }
+}
+
+pub fn cpu_info() -> CpuInfo {
+    let model = sysctl_string("machdep.cpu.brand_string").unwrap_or_default();
+    let logical_cores = sysctl_u64("hw.logicalcpu")
+        .map(|v| v as usize)
+        .filter(|&v| v > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        });
+    let physical_cores = sysctl_u64("hw.physicalcpu")
+        .map(|v| v as usize)
+        .filter(|&v| v > 0)
+        .unwrap_or(logical_cores);
+    let base_mhz = sysctl_u64("hw.cpufrequency")
+        .map(|hz| (hz / 1_000_000) as u32)
+        .unwrap_or(0);
+    let l2_cache_bytes = sysctl_u64("hw.l2cachesize")
+        .filter(|&v| v > 0)
+        .or_else(|| sysctl_u64("hw.perflevel0.l2cachesize"))
+        .unwrap_or(0);
+    let l3_cache_bytes = sysctl_u64("hw.l3cachesize").unwrap_or(0);
+
+    CpuInfo {
+        model,
+        arch: std::env::consts::ARCH.to_string(),
+        physical_cores,
+        logical_cores,
+        base_mhz,
+        l2_cache_bytes,
+        l3_cache_bytes,
+    }
+}
+
+pub fn memory_info() -> MemoryInfo {
+    let total_bytes = sysctl_u64("hw.memsize").unwrap_or(0);
+    let available_bytes = query_available_bytes(total_bytes);
+    MemoryInfo {
+        total_bytes,
+        available_bytes,
+    }
+}
+
+pub fn os_info() -> OsInfo {
+    let version = sysctl_string("kern.osproductversion").unwrap_or_default();
+    let build = sysctl_string("kern.osversion")
+        .filter(|s| !s.is_empty())
+        .or_else(|| sysctl_string("kern.osrelease"))
+        .unwrap_or_default();
+    let hostname = sysctl_string("kern.hostname").unwrap_or_default();
+
+    OsInfo {
+        name: String::from("macOS"),
+        version,
+        build,
+        arch: std::env::consts::ARCH.to_string(),
+        hostname,
+    }
+}

@@ -1,0 +1,35 @@
+//! Fallback implementation for targets without native platform probes.
+
+use crate::{CpuInfo, MemoryInfo, OsInfo};
+
+pub fn cpu_info() -> CpuInfo {
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    CpuInfo {
+        model: String::new(),
+        arch: std::env::consts::ARCH.to_string(),
+        physical_cores: logical_cores,
+        logical_cores,
+        base_mhz: 0,
+        l2_cache_bytes: 0,
+        l3_cache_bytes: 0,
+    }
+}
+
+pub fn memory_info() -> MemoryInfo {
+    MemoryInfo {
+        total_bytes: 0,
+        available_bytes: 0,
+    }
+}
+
+pub fn os_info() -> OsInfo {
+    OsInfo {
+        name: std::env::consts::OS.to_string(),
+        version: String::new(),
+        build: String::new(),
+        arch: std::env::consts::ARCH.to_string(),
+        hostname: String::new(),
+    }
+}

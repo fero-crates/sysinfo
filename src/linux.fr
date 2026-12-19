@@ -1,0 +1,213 @@
+//! Linux platform implementation reading `/proc`, `/sys`, and
+//! `/etc/os-release`.
+
+use std::{collections::HashSet, fs};
+
+use crate::{
+    CpuInfo, MemoryInfo, OsInfo,
+    parse::{parse_cache_size_bytes, parse_os_release, parse_proc_cpuinfo, parse_proc_meminfo},
+};
+
+fn read_trimmed(path: &str) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+fn is_cpu_dir(name: &str) -> bool {
+    match name.strip_prefix("cpu") {
+        Some(rest) if !rest.is_empty() => rest.bytes().all(|b| b >= b'0' && b <= b'9'),
+        _ => false,
+    }
+}
+
+fn is_index_dir(name: &str) -> bool {
+    match name.strip_prefix("index") {
+        Some(rest) if !rest.is_empty() => rest.bytes().all(|b| b >= b'0' && b <= b'9'),
+        _ => false,
+    }
+}
+
+fn query_sysfs_base_mhz() -> u32 {
+    let raw = match read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency") {
+        Some(s) => s,
+        None => return 0,
+    };
+    match raw.parse::<u64>() {
+        Ok(khz) => ((khz + 500) / 1000) as u32,
+        Err(_) => 0,
+    }
+}
+
+fn query_sysfs_physical_cores() -> usize {
+    let entries = match fs::read_dir("/sys/devices/system/cpu") {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+    let mut cores: HashSet<u64> = HashSet::new();
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_cpu_dir(name.as_str()) {
+            continue;
+        }
+        let core_path = format!("/sys/devices/system/cpu/{}/topology/core_id", name);
+        let core_id = match read_trimmed(core_path.as_str()).and_then(|s| s.parse::<u32>().ok()) {
+            Some(v) => v,
+            None => continue,
+        };
+        let pkg_path = format!(
+            "/sys/devices/system/cpu/{}/topology/physical_package_id",
+            name
+        );
+        let pkg_id = read_trimmed(pkg_path.as_str())
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let key = ((pkg_id as u64) << 32) | (core_id as u64);
+        cores.insert(key);
+    }
+    cores.len()
+}
+
+fn query_sysfs_caches() -> (u64, u64) {
+    let cpu_entries = match fs::read_dir("/sys/devices/system/cpu") {
+        Ok(e) => e,
+        Err(_) => return (0, 0),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+
+    for cpu_res in cpu_entries {
+        let cpu_entry = match cpu_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let cpu_name = cpu_entry.file_name().to_string_lossy().into_owned();
+        if !is_cpu_dir(cpu_name.as_str()) {
+            continue;
+        }
+        let cache_dir = format!("/sys/devices/system/cpu/{}/cache", cpu_name);
+        let idx_entries = match fs::read_dir(cache_dir.as_str()) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for idx_res in idx_entries {
+            let idx_entry = match idx_res {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let idx_name = idx_entry.file_name().to_string_lossy().into_owned();
+            if !is_index_dir(idx_name.as_str()) {
+                continue;
+            }
+            let base = format!("{}/{}", cache_dir, idx_name);
+            let level = match read_trimmed(format!("{}/level", base).as_str())
+                .and_then(|s| s.parse::<u8>().ok())
+            {
+                Some(l) if l == 2 || l == 3 => l,
+                _ => continue,
+            };
+            let cache_type = match read_trimmed(format!("{}/type", base).as_str()) {
+                Some(t) if t == "Unified" || t == "Data" => t,
+                _ => continue,
+            };
+            let size_bytes = match read_trimmed(format!("{}/size", base).as_str()) {
+                Some(s) => parse_cache_size_bytes(s.as_str()),
+                None => continue,
+            };
+            let shared = read_trimmed(format!("{}/shared_cpu_list", base).as_str())
+                .unwrap_or_else(|| cpu_name.clone());
+            let dedup_key = format!("{}|{}|{}", level, cache_type, shared);
+            if seen.insert(dedup_key) {
+                if level == 2 {
+                    l2 = l2.saturating_add(size_bytes);
+                } else if level == 3 {
+                    l3 = l3.saturating_add(size_bytes);
+                }
+            }
+        }
+    }
+
+    (l2, l3)
+}
+
+pub fn cpu_info() -> CpuInfo {
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+
+    let parsed = match fs::read_to_string("/proc/cpuinfo") {
+        Ok(content) => parse_proc_cpuinfo(content.as_str()),
+        Err(_) => crate::parse::ParsedCpuInfo {
+            model: String::new(),
+            physical_cores: 0,
+            mhz: 0,
+        },
+    };
+
+    let physical_cores = if parsed.physical_cores > 0 {
+        parsed.physical_cores
+    } else {
+        let sysfs_cores = query_sysfs_physical_cores();
+        if sysfs_cores > 0 {
+            sysfs_cores
+        } else {
+            logical_cores
+        }
+    };
+
+    let sysfs_mhz = query_sysfs_base_mhz();
+    let base_mhz = if sysfs_mhz > 0 { sysfs_mhz } else { parsed.mhz };
+
+    let (l2_cache_bytes, l3_cache_bytes) = query_sysfs_caches();
+
+    CpuInfo {
+        model: parsed.model,
+        arch: std::env::consts::ARCH.to_string(),
+        physical_cores,
+        logical_cores,
+        base_mhz,
+        l2_cache_bytes,
+        l3_cache_bytes,
+    }
+}
+
+pub fn memory_info() -> MemoryInfo {
+    let (total_bytes, available_bytes) = match fs::read_to_string("/proc/meminfo") {
+        Ok(content) => parse_proc_meminfo(content.as_str()),
+        Err(_) => (0, 0),
+    };
+    MemoryInfo {
+        total_bytes,
+        available_bytes,
+    }
+}
+
+pub fn os_info() -> OsInfo {
+    let (name, version) = match fs::read_to_string("/etc/os-release") {
+        Ok(content) => parse_os_release(content.as_str()),
+        Err(_) => (String::from("Linux"), String::new()),
+    };
+    let build = read_trimmed("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let hostname = read_trimmed("/proc/sys/kernel/hostname").unwrap_or_default();
+
+    OsInfo {
+        name,
+        version,
+        build,
+        arch: std::env::consts::ARCH.to_string(),
+        hostname,
+    }
+}
