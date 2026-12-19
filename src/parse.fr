@@ -139,11 +139,9 @@ pub fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
             if let Ok(cid) = val.parse::<u32>() {
                 cur_core_id = Some(cid);
             }
-        } else if key == "cpu cores" {
-            if fallback_cpu_cores == 0 {
-                if let Ok(c) = val.parse::<usize>() {
-                    fallback_cpu_cores = c;
-                }
+        } else if key == "cpu cores" && fallback_cpu_cores == 0 {
+            if let Ok(c) = val.parse::<usize>() {
+                fallback_cpu_cores = c;
             }
         }
     }
