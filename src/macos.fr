@@ -119,23 +119,17 @@ fn query_available_bytes(total_bytes: u64) -> u64 {
     }
 }
 
-pub fn cpu_info() -> CpuInfo {
+pub(crate) fn cpu_info() -> CpuInfo {
     let model = sysctl_string("machdep.cpu.brand_string").unwrap_or_default();
     let logical_cores = sysctl_u64("hw.logicalcpu")
         .map(|v| v as usize)
         .filter(|&v| v > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1)
-        });
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
     let physical_cores = sysctl_u64("hw.physicalcpu")
         .map(|v| v as usize)
         .filter(|&v| v > 0)
         .unwrap_or(logical_cores);
-    let base_mhz = sysctl_u64("hw.cpufrequency")
-        .map(|hz| (hz / 1_000_000) as u32)
-        .unwrap_or(0);
+    let base_mhz = sysctl_u64("hw.cpufrequency").map_or(0, |hz| (hz / 1_000_000) as u32);
     let l2_cache_bytes = sysctl_u64("hw.l2cachesize")
         .filter(|&v| v > 0)
         .or_else(|| sysctl_u64("hw.perflevel0.l2cachesize"))
@@ -153,7 +147,7 @@ pub fn cpu_info() -> CpuInfo {
     }
 }
 
-pub fn memory_info() -> MemoryInfo {
+pub(crate) fn memory_info() -> MemoryInfo {
     let total_bytes = sysctl_u64("hw.memsize").unwrap_or(0);
     let available_bytes = query_available_bytes(total_bytes);
     MemoryInfo {
@@ -162,7 +156,7 @@ pub fn memory_info() -> MemoryInfo {
     }
 }
 
-pub fn os_info() -> OsInfo {
+pub(crate) fn os_info() -> OsInfo {
     let version = sysctl_string("kern.osproductversion").unwrap_or_default();
     let build = sysctl_string("kern.osversion")
         .filter(|s| !s.is_empty())

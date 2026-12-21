@@ -41,10 +41,8 @@ fn query_sysfs_base_mhz() -> u32 {
         Some(s) => s,
         None => return 0,
     };
-    match raw.parse::<u64>() {
-        Ok(khz) => ((khz + 500) / 1000) as u32,
-        Err(_) => 0,
-    }
+    raw.parse::<u64>()
+        .map_or(0, |khz| ((khz + 500) / 1000) as u32)
 }
 
 fn query_sysfs_physical_cores() -> usize {
@@ -143,10 +141,8 @@ fn query_sysfs_caches() -> (u64, u64) {
     (l2, l3)
 }
 
-pub fn cpu_info() -> CpuInfo {
-    let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+pub(crate) fn cpu_info() -> CpuInfo {
+    let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
 
     let parsed = match fs::read_to_string("/proc/cpuinfo") {
         Ok(content) => parse_proc_cpuinfo(content.as_str()),
@@ -184,18 +180,16 @@ pub fn cpu_info() -> CpuInfo {
     }
 }
 
-pub fn memory_info() -> MemoryInfo {
-    let (total_bytes, available_bytes) = match fs::read_to_string("/proc/meminfo") {
-        Ok(content) => parse_proc_meminfo(content.as_str()),
-        Err(_) => (0, 0),
-    };
+pub(crate) fn memory_info() -> MemoryInfo {
+    let (total_bytes, available_bytes) = fs::read_to_string("/proc/meminfo")
+        .map_or((0, 0), |content| parse_proc_meminfo(content.as_str()));
     MemoryInfo {
         total_bytes,
         available_bytes,
     }
 }
 
-pub fn os_info() -> OsInfo {
+pub(crate) fn os_info() -> OsInfo {
     let (name, version) = match fs::read_to_string("/etc/os-release") {
         Ok(content) => parse_os_release(content.as_str()),
         Err(_) => (String::from("Linux"), String::new()),

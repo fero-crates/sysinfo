@@ -2,10 +2,8 @@
 
 use crate::{CpuInfo, MemoryInfo, OsInfo};
 
-pub fn cpu_info() -> CpuInfo {
-    let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+pub(crate) fn cpu_info() -> CpuInfo {
+    let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     CpuInfo {
         model: String::new(),
         arch: std::env::consts::ARCH.to_string(),
@@ -17,14 +15,14 @@ pub fn cpu_info() -> CpuInfo {
     }
 }
 
-pub fn memory_info() -> MemoryInfo {
+pub(crate) fn memory_info() -> MemoryInfo {
     MemoryInfo {
         total_bytes: 0,
         available_bytes: 0,
     }
 }
 
-pub fn os_info() -> OsInfo {
+pub(crate) fn os_info() -> OsInfo {
     OsInfo {
         name: std::env::consts::OS.to_string(),
         version: String::new(),

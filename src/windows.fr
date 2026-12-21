@@ -265,13 +265,11 @@ fn query_hostname() -> String {
     decode_utf16_trimmed(&buf[..len])
 }
 
-pub fn cpu_info() -> CpuInfo {
+pub(crate) fn cpu_info() -> CpuInfo {
     let cpu_key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
     let model = reg_read_string(cpu_key, "ProcessorNameString").unwrap_or_default();
     let base_mhz = reg_read_u32(cpu_key, "~MHz").unwrap_or(0);
-    let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+    let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let physical = query_physical_cores();
     let physical_cores = if physical > 0 {
         physical
@@ -291,7 +289,7 @@ pub fn cpu_info() -> CpuInfo {
     }
 }
 
-pub fn memory_info() -> MemoryInfo {
+pub(crate) fn memory_info() -> MemoryInfo {
     // MEMORYSTATUSEX is 64 bytes, 8-byte aligned:
     // offset 0: dwLength (u32 = 64), offset 8: ullTotalPhys (u64), offset 16:
     // ullAvailPhys (u64).
@@ -310,7 +308,7 @@ pub fn memory_info() -> MemoryInfo {
     }
 }
 
-pub fn os_info() -> OsInfo {
+pub(crate) fn os_info() -> OsInfo {
     let ver_key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
     let raw_product =
         reg_read_string(ver_key, "ProductName").unwrap_or_else(|| String::from("Windows"));

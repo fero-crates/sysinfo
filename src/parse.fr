@@ -6,7 +6,7 @@ use std::collections::HashSet;
 /// Encodes a UTF-8 string as a NUL-terminated UTF-16 buffer for Win32 wide
 /// APIs.
 #[allow(dead_code)]
-pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+pub(crate) fn encode_utf16_nul(s: &str) -> Vec<u16> {
     let mut out: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for c in s.chars() {
         let code = c as u32;
@@ -25,7 +25,7 @@ pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
 /// Decodes a UTF-16 slice, stopping at the first NUL terminator and trimming
 /// surrounding whitespace.
 #[allow(dead_code)]
-pub fn decode_utf16_trimmed(buf: &[u16]) -> String {
+pub(crate) fn decode_utf16_trimmed(buf: &[u16]) -> String {
     let mut end = buf.len();
     for (i, ch) in buf.iter().enumerate() {
         if *ch == 0 {
@@ -40,7 +40,7 @@ pub fn decode_utf16_trimmed(buf: &[u16]) -> String {
 /// Windows 11 even though the registry key continues to report `"Windows 10
 /// ..."`.
 #[allow(dead_code)]
-pub fn normalize_windows_product_name(product_name: &str, build_number: u32) -> String {
+pub(crate) fn normalize_windows_product_name(product_name: &str, build_number: u32) -> String {
     let trimmed = product_name.trim();
     if build_number >= 22000 {
         if let Some(rest) = trimmed.strip_prefix("Windows 10") {
@@ -54,16 +54,16 @@ pub fn normalize_windows_product_name(product_name: &str, build_number: u32) -> 
 
 /// Parsed fields from Linux `/proc/cpuinfo`.
 #[allow(dead_code)]
-pub struct ParsedCpuInfo {
-    pub model: String,
-    pub physical_cores: usize,
-    pub mhz: u32,
+pub(crate) struct ParsedCpuInfo {
+    pub(crate) model: String,
+    pub(crate) physical_cores: usize,
+    pub(crate) mhz: u32,
 }
 
 /// Parses a decimal MHz string such as `"3200.000"` or `"2400.7"` into rounded
 /// `u32`.
 #[allow(dead_code)]
-pub fn parse_mhz_str(s: &str) -> u32 {
+pub(crate) fn parse_mhz_str(s: &str) -> u32 {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return 0;
@@ -87,7 +87,7 @@ pub fn parse_mhz_str(s: &str) -> u32 {
 /// Parses Linux `/proc/cpuinfo` text for model name, unique `(physical id, core
 /// id)` count, and base/reported MHz.
 #[allow(dead_code)]
-pub fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
+pub(crate) fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
     let mut model = String::new();
     let mut fallback_model = String::new();
     let mut mhz: u32 = 0;
@@ -170,7 +170,7 @@ pub fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
 /// Parses a sysfs cache size string such as `"32K"`, `"1280K"`, `"30M"`,
 /// `"1G"`, or `"65536"`.
 #[allow(dead_code)]
-pub fn parse_cache_size_bytes(s: &str) -> u64 {
+pub(crate) fn parse_cache_size_bytes(s: &str) -> u64 {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return 0;
@@ -184,15 +184,15 @@ pub fn parse_cache_size_bytes(s: &str) -> u64 {
         b'B' | b'b' => (&trimmed[..trimmed.len() - 1], 1),
         _ => (trimmed, 1),
     };
-    match num_str.trim().parse::<u64>() {
-        Ok(n) => n.saturating_mul(mult),
-        Err(_) => 0,
-    }
+    num_str
+        .trim()
+        .parse::<u64>()
+        .map_or(0, |n| n.saturating_mul(mult))
 }
 
 /// Parses Linux `/proc/meminfo` for `(total_bytes, available_bytes)`.
 #[allow(dead_code)]
-pub fn parse_proc_meminfo(content: &str) -> (u64, u64) {
+pub(crate) fn parse_proc_meminfo(content: &str) -> (u64, u64) {
     let mut total: u64 = 0;
     let mut available: Option<u64> = None;
     let mut free_fallback: u64 = 0;
@@ -259,7 +259,7 @@ fn unquote_os_release(s: &str) -> String {
 
 /// Parses Linux `/etc/os-release` for `(name, version)`.
 #[allow(dead_code)]
-pub fn parse_os_release(content: &str) -> (String, String) {
+pub(crate) fn parse_os_release(content: &str) -> (String, String) {
     let mut pretty_name = String::new();
     let mut name = String::new();
     let mut version_id = String::new();
