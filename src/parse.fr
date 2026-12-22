@@ -207,13 +207,11 @@ pub(crate) fn parse_proc_meminfo(content: &str) -> (u64, u64) {
             continue;
         }
         let mut parts = rest.split_whitespace();
-        let val_str = match parts.next() {
-            Some(s) => s,
-            None => continue,
+        let Some(val_str) = parts.next() else {
+            continue;
         };
-        let num = match val_str.parse::<u64>() {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Ok(num) = val_str.parse::<u64>() else {
+            continue;
         };
         let mult: u64 = match parts.next() {
             Some("kB") | Some("KB") | Some("KiB") => 1024,
