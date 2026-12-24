@@ -20,12 +20,15 @@
 //! # Example
 //!
 //! ```
-//! let info = sysinfo::system_info();
+//! use sysinfo::SystemInfo;
+//!
+//! let info = SystemInfo::detect();
 //! assert!(info.cpu.logical_cores >= 1);
 //! assert!(!info.cpu.arch.is_empty());
 //! assert!(!info.os.arch.is_empty());
 //! ```
 
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod parse;
 
 #[cfg(target_os = "windows")]
@@ -105,50 +108,66 @@ pub struct SystemInfo {
     pub os: OsInfo,
 }
 
-/// Queries CPU, memory, and operating system information in a single snapshot.
-///
-/// ```
-/// let info = sysinfo::system_info();
-/// assert_eq!(info.cpu.arch, info.os.arch);
-/// ```
-pub fn system_info() -> SystemInfo {
-    SystemInfo {
-        cpu: cpu_info(),
-        memory: memory_info(),
-        os: os_info(),
+impl CpuInfo {
+    /// Queries processor model, core counts, base frequency, and L2/L3 cache sizes.
+    ///
+    /// ```
+    /// use sysinfo::CpuInfo;
+    ///
+    /// let cpu = CpuInfo::detect();
+    /// assert!(cpu.logical_cores >= 1);
+    /// assert!(cpu.physical_cores >= 1);
+    /// ```
+    pub fn detect() -> CpuInfo {
+        platform::cpu_info()
     }
 }
 
-/// Queries processor model, core counts, base frequency, and L2/L3 cache sizes.
-///
-/// ```
-/// let cpu = sysinfo::cpu_info();
-/// assert!(cpu.logical_cores >= 1);
-/// assert!(cpu.physical_cores >= 1);
-/// ```
-pub fn cpu_info() -> CpuInfo {
-    platform::cpu_info()
+impl MemoryInfo {
+    /// Queries total and available physical memory in bytes.
+    ///
+    /// ```
+    /// use sysinfo::MemoryInfo;
+    ///
+    /// let mem = MemoryInfo::detect();
+    /// assert!(mem.available_bytes <= mem.total_bytes);
+    /// ```
+    pub fn detect() -> MemoryInfo {
+        platform::memory_info()
+    }
 }
 
-/// Queries total and available physical memory in bytes.
-///
-/// ```
-/// let mem = sysinfo::memory_info();
-/// assert!(mem.available_bytes <= mem.total_bytes);
-/// ```
-pub fn memory_info() -> MemoryInfo {
-    platform::memory_info()
+impl OsInfo {
+    /// Queries operating system name, version, build, architecture, and hostname.
+    ///
+    /// ```
+    /// use sysinfo::OsInfo;
+    ///
+    /// let os = OsInfo::detect();
+    /// assert!(!os.name.is_empty());
+    /// assert!(!os.arch.is_empty());
+    /// ```
+    pub fn detect() -> OsInfo {
+        platform::os_info()
+    }
 }
 
-/// Queries operating system name, version, build, architecture, and hostname.
-///
-/// ```
-/// let os = sysinfo::os_info();
-/// assert!(!os.name.is_empty());
-/// assert!(!os.arch.is_empty());
-/// ```
-pub fn os_info() -> OsInfo {
-    platform::os_info()
+impl SystemInfo {
+    /// Queries CPU, memory, and operating system information in a single snapshot.
+    ///
+    /// ```
+    /// use sysinfo::SystemInfo;
+    ///
+    /// let info = SystemInfo::detect();
+    /// assert_eq!(info.cpu.arch, info.os.arch);
+    /// ```
+    pub fn detect() -> SystemInfo {
+        SystemInfo {
+            cpu: CpuInfo::detect(),
+            memory: MemoryInfo::detect(),
+            os: OsInfo::detect(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,7 +177,7 @@ mod tests {
 
     #[test]
     fn live_system_info_is_sane() {
-        let info = system_info();
+        let info = SystemInfo::detect();
         println!("LIVE_SYSTEM_INFO: {:?}", info);
 
         assert!(!info.cpu.arch.is_empty());
@@ -175,7 +194,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn live_windows_details_populated() {
-        let info = system_info();
+        let info = SystemInfo::detect();
         assert!(!info.cpu.model.is_empty());
         assert!(info.cpu.base_mhz > 0);
         assert!(info.cpu.l2_cache_bytes > 0);

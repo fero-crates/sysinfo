@@ -37,33 +37,30 @@ fn is_index_dir(name: &str) -> bool {
 }
 
 fn query_sysfs_base_mhz() -> u32 {
-    let raw = match read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency") {
-        Some(s) => s,
-        None => return 0,
+    let Some(raw) = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency") else {
+        return 0;
     };
     raw.parse::<u64>()
         .map_or(0, |khz| ((khz + 500) / 1000) as u32)
 }
 
 fn query_sysfs_physical_cores() -> usize {
-    let entries = match fs::read_dir("/sys/devices/system/cpu") {
-        Ok(e) => e,
-        Err(_) => return 0,
+    let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") else {
+        return 0;
     };
     let mut cores: HashSet<u64> = HashSet::new();
     for entry_res in entries {
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(entry) = entry_res else {
+            continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         if !is_cpu_dir(name.as_str()) {
             continue;
         }
         let core_path = format!("/sys/devices/system/cpu/{}/topology/core_id", name);
-        let core_id = match read_trimmed(core_path.as_str()).and_then(|s| s.parse::<u32>().ok()) {
-            Some(v) => v,
-            None => continue,
+        let Some(core_id) = read_trimmed(core_path.as_str()).and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
         };
         let pkg_path = format!(
             "/sys/devices/system/cpu/{}/topology/physical_package_id",
@@ -79,32 +76,28 @@ fn query_sysfs_physical_cores() -> usize {
 }
 
 fn query_sysfs_caches() -> (u64, u64) {
-    let cpu_entries = match fs::read_dir("/sys/devices/system/cpu") {
-        Ok(e) => e,
-        Err(_) => return (0, 0),
+    let Ok(cpu_entries) = fs::read_dir("/sys/devices/system/cpu") else {
+        return (0, 0);
     };
     let mut seen: HashSet<String> = HashSet::new();
     let mut l2: u64 = 0;
     let mut l3: u64 = 0;
 
     for cpu_res in cpu_entries {
-        let cpu_entry = match cpu_res {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(cpu_entry) = cpu_res else {
+            continue;
         };
         let cpu_name = cpu_entry.file_name().to_string_lossy().into_owned();
         if !is_cpu_dir(cpu_name.as_str()) {
             continue;
         }
         let cache_dir = format!("/sys/devices/system/cpu/{}/cache", cpu_name);
-        let idx_entries = match fs::read_dir(cache_dir.as_str()) {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(idx_entries) = fs::read_dir(cache_dir.as_str()) else {
+            continue;
         };
         for idx_res in idx_entries {
-            let idx_entry = match idx_res {
-                Ok(e) => e,
-                Err(_) => continue,
+            let Ok(idx_entry) = idx_res else {
+                continue;
             };
             let idx_name = idx_entry.file_name().to_string_lossy().into_owned();
             if !is_index_dir(idx_name.as_str()) {
