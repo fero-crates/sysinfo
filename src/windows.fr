@@ -51,15 +51,17 @@ const CACHE_DATA: u32 = 2;
 const COMPUTER_NAME_DNS_HOSTNAME: u32 = 1;
 
 unsafe fn read_u8(ptr: *const u8, off: usize) -> u8 {
-    *ptr.add(off)
+    unsafe { *ptr.add(off) }
 }
 
 unsafe fn read_u32_le(ptr: *const u8, off: usize) -> u32 {
-    let b0 = *ptr.add(off) as u32;
-    let b1 = *ptr.add(off + 1) as u32;
-    let b2 = *ptr.add(off + 2) as u32;
-    let b3 = *ptr.add(off + 3) as u32;
-    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    unsafe {
+        let b0 = *ptr.add(off) as u32;
+        let b1 = *ptr.add(off + 1) as u32;
+        let b2 = *ptr.add(off + 2) as u32;
+        let b3 = *ptr.add(off + 3) as u32;
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
 }
 
 fn reg_read_string(subkey: &str, value_name: &str) -> Option<String> {
