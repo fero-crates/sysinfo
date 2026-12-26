@@ -37,7 +37,9 @@ fn is_index_dir(name: &str) -> bool {
 }
 
 fn query_sysfs_base_mhz() -> u32 {
-    let Some(raw) = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency") else {
+    let raw = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency")
+        .or_else(|| read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"));
+    let Some(raw) = raw else {
         return 0;
     };
     raw.parse::<u64>()
@@ -155,7 +157,8 @@ pub(crate) fn cpu_info() -> CpuInfo {
         } else {
             logical_cores
         }
-    };
+    }
+    .min(logical_cores);
 
     let sysfs_mhz = query_sysfs_base_mhz();
     let base_mhz = if sysfs_mhz > 0 { sysfs_mhz } else { parsed.mhz };

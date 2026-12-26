@@ -272,7 +272,7 @@ pub(crate) fn cpu_info() -> CpuInfo {
     let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let physical = query_physical_cores();
     let physical_cores = if physical > 0 {
-        physical
+        physical.min(logical_cores)
     } else {
         logical_cores
     };

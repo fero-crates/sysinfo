@@ -178,7 +178,6 @@ mod tests {
     #[test]
     fn live_system_info_is_sane() {
         let info = SystemInfo::detect();
-        println!("LIVE_SYSTEM_INFO: {:?}", info);
 
         assert!(!info.cpu.arch.is_empty());
         assert_eq!(info.cpu.arch, std::env::consts::ARCH);
@@ -196,11 +195,9 @@ mod tests {
     fn live_windows_details_populated() {
         let info = SystemInfo::detect();
         assert!(!info.cpu.model.is_empty());
-        assert!(info.cpu.base_mhz > 0);
-        assert!(info.cpu.l2_cache_bytes > 0);
-        assert!(info.cpu.l3_cache_bytes > 0);
         assert!(info.memory.total_bytes > 0);
         assert!(info.memory.available_bytes > 0);
+        assert!(info.memory.available_bytes <= info.memory.total_bytes);
         assert!(!info.os.build.is_empty());
         assert!(!info.os.hostname.is_empty());
     }

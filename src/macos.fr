@@ -12,6 +12,8 @@ extern "C" {
         newlen: usize,
     ) -> i32;
     fn mach_host_self() -> u32;
+    fn task_self_trap() -> u32;
+    fn mach_port_deallocate(task: u32, name: u32) -> i32;
     fn host_statistics64(
         host_priv: u32,
         flavor: i32,
@@ -93,12 +95,113 @@ fn sysctl_u64(name: &str) -> Option<u64> {
     }
 }
 
+fn sysctl_u64_vec(name: &str) -> Option<Vec<u64>> {
+    let c_name = c_string_bytes(name);
+    let mut len: usize = 0;
+    let rc_len = unsafe {
+        sysctlbyname(
+            c_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len as *mut usize,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if rc_len != 0 || len < 8 || len % 8 != 0 {
+        return None;
+    }
+
+    let mut buf: Vec<u8> = vec![0u8; len];
+    let mut out_len = len;
+    let rc = unsafe {
+        sysctlbyname(
+            c_name.as_ptr(),
+            buf.as_mut_ptr(),
+            &mut out_len as *mut usize,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if rc != 0 || out_len < 8 {
+        return None;
+    }
+
+    let count = out_len.min(buf.len()) / 8;
+    let mut values = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = i * 8;
+        values.push(u64::from_ne_bytes([
+            buf[base],
+            buf[base + 1],
+            buf[base + 2],
+            buf[base + 3],
+            buf[base + 4],
+            buf[base + 5],
+            buf[base + 6],
+            buf[base + 7],
+        ]));
+    }
+    Some(values)
+}
+
+fn query_l2_cache_bytes(physical_cores: usize, logical_cores: usize) -> u64 {
+    // Apple Silicon exposes per-performance-level L2 cluster size and sharing
+    // counts via `hw.nperflevels` / `hw.perflevel<N>.*`.
+    if let Some(levels) = sysctl_u64("hw.nperflevels") {
+        let mut total_l2: u64 = 0;
+        let capped = levels.min(16);
+        for lvl in 0..capped {
+            let size_key = format!("hw.perflevel{}.l2cachesize", lvl);
+            let Some(l2_size) = sysctl_u64(size_key.as_str()).filter(|&v| v > 0) else {
+                continue;
+            };
+            let cpus_key = format!("hw.perflevel{}.physicalcpu", lvl);
+            let logical_key = format!("hw.perflevel{}.logicalcpu", lvl);
+            let per_l2_key = format!("hw.perflevel{}.cpusperl2", lvl);
+
+            let cpus = sysctl_u64(cpus_key.as_str())
+                .filter(|&v| v > 0)
+                .or_else(|| sysctl_u64(logical_key.as_str()).filter(|&v| v > 0))
+                .unwrap_or(0);
+            let cpus_per_l2 = sysctl_u64(per_l2_key.as_str()).unwrap_or(0);
+            let clusters = if cpus > 0 && cpus_per_l2 > 0 {
+                cpus.saturating_add(cpus_per_l2 - 1) / cpus_per_l2
+            } else {
+                1
+            };
+            total_l2 = total_l2.saturating_add(l2_size.saturating_mul(clusters));
+        }
+        if total_l2 > 0 {
+            return total_l2;
+        }
+    }
+
+    // Intel macOS (and fallback): `hw.l2cachesize` reports the size of one L2
+    // instance; multiply by the number of L2 instances across the system.
+    if let Some(l2_size) = sysctl_u64("hw.l2cachesize").filter(|&v| v > 0) {
+        let instances = match sysctl_u64_vec("hw.cacheconfig") {
+            Some(cfg) if cfg.len() > 2 && cfg[2] > 0 => {
+                let per_l2 = cfg[2];
+                let logical = (logical_cores.max(1)) as u64;
+                (logical.saturating_add(per_l2 - 1) / per_l2).max(1)
+            }
+            _ => (physical_cores.max(1)) as u64,
+        };
+        return l2_size.saturating_mul(instances);
+    }
+
+    sysctl_u64("hw.perflevel0.l2cachesize").unwrap_or(0)
+}
+
 fn query_available_bytes(total_bytes: u64) -> u64 {
     let page_size = sysctl_u64("hw.pagesize").unwrap_or(4096);
     let mut stats: [u32; 38] = [0u32; 38];
     let mut count: u32 = HOST_VM_INFO64_COUNT;
+    let host = unsafe { mach_host_self() };
+    if host == 0 {
+        return 0;
+    }
     let kr = unsafe {
-        let host = mach_host_self();
         host_statistics64(
             host,
             HOST_VM_INFO64,
@@ -106,6 +209,9 @@ fn query_available_bytes(total_bytes: u64) -> u64 {
             &mut count as *mut u32,
         )
     };
+    unsafe {
+        let _ = mach_port_deallocate(task_self_trap(), host);
+    }
     if kr != 0 {
         return 0;
     }
@@ -128,12 +234,10 @@ pub(crate) fn cpu_info() -> CpuInfo {
     let physical_cores = sysctl_u64("hw.physicalcpu")
         .map(|v| v as usize)
         .filter(|&v| v > 0)
-        .unwrap_or(logical_cores);
+        .unwrap_or(logical_cores)
+        .min(logical_cores);
     let base_mhz = sysctl_u64("hw.cpufrequency").map_or(0, |hz| (hz / 1_000_000) as u32);
-    let l2_cache_bytes = sysctl_u64("hw.l2cachesize")
-        .filter(|&v| v > 0)
-        .or_else(|| sysctl_u64("hw.perflevel0.l2cachesize"))
-        .unwrap_or(0);
+    let l2_cache_bytes = query_l2_cache_bytes(physical_cores, logical_cores);
     let l3_cache_bytes = sysctl_u64("hw.l3cachesize").unwrap_or(0);
 
     CpuInfo {

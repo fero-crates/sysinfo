@@ -1,0 +1,66 @@
+//! Prints a formatted hardware and operating system summary.
+//!
+//! Run with:
+//! ```sh
+//! fero run --example sysinfo
+//! ```
+
+use sysinfo::SystemInfo;
+
+fn format_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes == 0 {
+        String::from("unavailable")
+    } else if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GiB", bytes as f64 / GIB)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.2} MiB", bytes as f64 / MIB)
+    } else if bytes >= 1024 {
+        format!("{:.2} KiB", bytes as f64 / KIB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+fn main() {
+    let info = SystemInfo::detect();
+
+    println!("=== System Information ===");
+    println!(
+        "CPU:       {} ({})",
+        if info.cpu.model.is_empty() {
+            "unknown"
+        } else {
+            info.cpu.model.as_str()
+        },
+        info.cpu.arch
+    );
+    println!(
+        "Cores:     {} physical / {} logical",
+        info.cpu.physical_cores, info.cpu.logical_cores
+    );
+    if info.cpu.base_mhz > 0 {
+        println!("Base freq: {} MHz", info.cpu.base_mhz);
+    }
+    println!("L2 cache:  {}", format_bytes(info.cpu.l2_cache_bytes));
+    println!("L3 cache:  {}", format_bytes(info.cpu.l3_cache_bytes));
+    println!(
+        "Memory:    {} available / {} total",
+        format_bytes(info.memory.available_bytes),
+        format_bytes(info.memory.total_bytes)
+    );
+    println!(
+        "OS:        {} {} (build {}, {})",
+        info.os.name, info.os.version, info.os.build, info.os.arch
+    );
+    println!(
+        "Hostname:  {}",
+        if info.os.hostname.is_empty() {
+            "unknown"
+        } else {
+            info.os.hostname.as_str()
+        }
+    );
+}

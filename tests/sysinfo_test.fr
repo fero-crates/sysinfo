@@ -1,0 +1,52 @@
+//! Integration tests exercising the public `sysinfo` API.
+
+use sysinfo::{CpuInfo, MemoryInfo, OsInfo, SystemInfo};
+
+#[test]
+fn system_info_invariants() {
+    let info = SystemInfo::detect();
+
+    assert_eq!(info.cpu.arch, std::env::consts::ARCH);
+    assert_eq!(info.os.arch, std::env::consts::ARCH);
+    assert!(info.cpu.logical_cores >= 1);
+    assert!(info.cpu.physical_cores >= 1);
+    assert!(info.cpu.physical_cores <= info.cpu.logical_cores);
+    assert!(info.memory.available_bytes <= info.memory.total_bytes);
+    assert!(!info.os.name.is_empty());
+}
+
+#[test]
+fn individual_detectors_match_system_snapshot() {
+    let cpu = CpuInfo::detect();
+    let mem = MemoryInfo::detect();
+    let os = OsInfo::detect();
+    let sys = SystemInfo::detect();
+
+    assert_eq!(cpu.arch, sys.cpu.arch);
+    assert_eq!(cpu.logical_cores, sys.cpu.logical_cores);
+    assert_eq!(cpu.physical_cores, sys.cpu.physical_cores);
+    assert_eq!(cpu.model, sys.cpu.model);
+    assert_eq!(mem.total_bytes, sys.memory.total_bytes);
+    assert_eq!(os.name, sys.os.name);
+    assert_eq!(os.version, sys.os.version);
+    assert_eq!(os.build, sys.os.build);
+    assert_eq!(os.hostname, sys.os.hostname);
+}
+
+#[test]
+fn repeated_memory_queries_succeed() {
+    for _ in 0..64 {
+        let mem = MemoryInfo::detect();
+        assert!(mem.available_bytes <= mem.total_bytes);
+    }
+}
+
+#[test]
+fn types_support_clone_eq_and_debug() {
+    let info = SystemInfo::detect();
+    let cloned = info.clone();
+    assert_eq!(info, cloned);
+
+    let formatted = format!("{:?}", info);
+    assert!(formatted.contains("SystemInfo"));
+}

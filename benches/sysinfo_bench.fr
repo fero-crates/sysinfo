@@ -1,0 +1,23 @@
+use std::bench::{Bencher, black_box};
+
+use sysinfo::{CpuInfo, MemoryInfo, OsInfo, SystemInfo};
+
+#[bench]
+fn detect_cpu_info(b: &mut Bencher) {
+    b.iter(|| black_box(CpuInfo::detect()));
+}
+
+#[bench]
+fn detect_memory_info(b: &mut Bencher) {
+    b.iter(|| black_box(MemoryInfo::detect()));
+}
+
+#[bench]
+fn detect_os_info(b: &mut Bencher) {
+    b.iter(|| black_box(OsInfo::detect()));
+}
+
+#[bench]
+fn detect_system_info(b: &mut Bencher) {
+    b.iter(|| black_box(SystemInfo::detect()));
+}
