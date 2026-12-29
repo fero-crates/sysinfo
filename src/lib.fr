@@ -64,6 +64,9 @@ pub struct CpuInfo {
     /// Number of logical processors (hardware threads).
     pub logical_cores: usize,
     /// Nominal or base clock frequency in MHz (`0` if unavailable).
+    ///
+    /// Linux knows the base clock of some processors only. For others this is the highest clock,
+    /// or the clock at the moment.
     pub base_mhz: u32,
     /// Total L2 unified/data cache capacity in bytes across the system (`0` if unavailable).
     pub l2_cache_bytes: u64,
@@ -174,6 +177,13 @@ impl SystemInfo {
 mod tests {
     use super::*;
     use crate::parse::*;
+
+    #[test]
+    fn counts_processors_in_a_list() {
+        assert_eq!(parse::parse_cpu_list_len("0-3,8,10-11\n"), 7);
+        assert_eq!(parse::parse_cpu_list_len("0"), 1);
+        assert_eq!(parse::parse_cpu_list_len("3-1,x"), 0);
+    }
 
     #[test]
     fn live_system_info_is_sane() {

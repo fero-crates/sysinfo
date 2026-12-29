@@ -5,7 +5,10 @@ use std::{collections::HashSet, fs};
 
 use crate::{
     CpuInfo, MemoryInfo, OsInfo,
-    parse::{parse_cache_size_bytes, parse_os_release, parse_proc_cpuinfo, parse_proc_meminfo},
+    parse::{
+        parse_cache_size_bytes, parse_cpu_list_len, parse_os_release, parse_proc_cpuinfo,
+        parse_proc_meminfo,
+    },
 };
 
 fn read_trimmed(path: &str) -> Option<String> {
@@ -137,7 +140,12 @@ fn query_sysfs_caches() -> (u64, u64) {
 }
 
 pub(crate) fn cpu_info() -> CpuInfo {
-    let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // `available_parallelism` counts what this process may use, which can be less.
+    let logical_cores = read_trimmed("/sys/devices/system/cpu/online")
+        .map(|s| parse_cpu_list_len(s.as_str()))
+        .filter(|&n| n > 0)
+        .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
+        .unwrap_or(1);
 
     let parsed = match fs::read_to_string("/proc/cpuinfo") {
         Ok(content) => parse_proc_cpuinfo(content.as_str()),
@@ -165,8 +173,17 @@ pub(crate) fn cpu_info() -> CpuInfo {
 
     let (l2_cache_bytes, l3_cache_bytes) = query_sysfs_caches();
 
+    // ARM kernels do not name the processor, but often the board.
+    let model = if parsed.model.is_empty() {
+        read_trimmed("/sys/firmware/devicetree/base/model")
+            .map(|s| s.trim_matches('\0').to_string())
+            .unwrap_or_default()
+    } else {
+        parsed.model
+    };
+
     CpuInfo {
-        model: parsed.model,
+        model,
         arch: std::env::consts::ARCH.to_string(),
         physical_cores,
         logical_cores,

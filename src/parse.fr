@@ -168,6 +168,21 @@ pub(crate) fn parse_proc_cpuinfo(content: &str) -> ParsedCpuInfo {
     }
 }
 
+/// The number of processors in a list such as `"0-3,8,10-11"`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_cpu_list_len(s: &str) -> usize {
+    let mut count: usize = 0;
+    for part in s.trim().split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if let (Ok(a), Ok(b)) = (first.parse::<u32>(), last.parse::<u32>()) {
+            if a <= b {
+                count += (b - a) as usize + 1;
+            }
+        }
+    }
+    count
+}
+
 /// Parses a sysfs cache size string such as `"32K"`, `"1280K"`, `"30M"`,
 /// `"1G"`, or `"65536"`.
 #[cfg(any(target_os = "linux", test))]
